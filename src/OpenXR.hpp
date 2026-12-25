@@ -56,6 +56,8 @@ private:
     int64_t swapchain_format;
     std::vector<XrSwapchain> swapchains;
     std::vector<std::vector<XrSwapchainImageD3D11KHR>> swapchain_images;
+    // Both eyes share one swapchain with a layer per eye, matching the multiview render target.
+    bool layered_swapchain = false;
     XrPosef view_pose;
     XrViewConfigurationType primary_view_config_type;
     InputState input_state; // For sending poses to OpenXR-MotionCompensation https://github.com/BuzzteeBear/OpenXR-MotionCompensation

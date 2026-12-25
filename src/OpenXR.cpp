@@ -619,10 +619,12 @@ void OpenXR::init(IDirect3DDevice9* dev, IDirect3DExtensions9** vrdev, uint32_t 
     };
 
     // Allocate a single set of swapchains that is large enough for every render context
-    swapchains.resize(view_count + (menu_composition_layer ? 1 : 0));
+    layered_swapchain = view_count == 2 && std::ranges::any_of(g::cfg.gfx, [](const auto& gfx) { return gfx.second.multiview_rendering; });
+    const size_t eye_swapchain_count = layered_swapchain ? 1 : view_count;
+    swapchains.resize(eye_swapchain_count + (menu_composition_layer ? 1 : 0));
     swapchain_images.resize(swapchains.size());
 
-    const auto create_swapchain = [&](size_t idx, uint32_t width, uint32_t height) {
+    const auto create_swapchain = [&](size_t idx, uint32_t width, uint32_t height, uint32_t layers = 1) {
         XrSwapchainCreateInfo swapchain_create_info = {
             .type = XR_TYPE_SWAPCHAIN_CREATE_INFO,
             .createFlags = 0,
@@ -632,10 +634,10 @@ void OpenXR::init(IDirect3DDevice9* dev, IDirect3DExtensions9** vrdev, uint32_t 
             .width = width,
             .height = height,
             .faceCount = 1,
-            .arraySize = 1,
+            .arraySize = layers,
             .mipCount = 1,
         };
-        dbg(std::format("requesting swapchain: {}x{}, format {}", swapchain_create_info.width, swapchain_create_info.height, swapchain_create_info.format));
+        dbg(std::format("requesting swapchain: {}x{}, format {}, layers {}", swapchain_create_info.width, swapchain_create_info.height, swapchain_create_info.format, layers));
 
         if (auto err = xrCreateSwapchain(session, &swapchain_create_info, &swapchains[idx]); err != XR_SUCCESS) {
             throw std::runtime_error(std::format("VR init failed. xrCreateSwapchain: {}", XrResultToString(instance, err)));
@@ -657,7 +659,7 @@ void OpenXR::init(IDirect3DDevice9* dev, IDirect3DExtensions9** vrdev, uint32_t 
         }
     };
 
-    for (size_t i = 0; i < view_count; ++i) {
+    for (size_t i = 0; i < eye_swapchain_count; ++i) {
         uint32_t max_width = 0;
         uint32_t max_height = 0;
         for (const auto& gfx : g::cfg.gfx) {
@@ -665,7 +667,7 @@ void OpenXR::init(IDirect3DDevice9* dev, IDirect3DExtensions9** vrdev, uint32_t 
             max_width = std::max(max_width, w);
             max_height = std::max(max_height, h);
         }
-        create_swapchain(i, max_width, max_height);
+        create_swapchain(i, max_width, max_height, layered_swapchain ? 2 : 1);
     }
 
     if (menu_composition_layer) {
@@ -702,7 +704,7 @@ void OpenXR::init(IDirect3DDevice9* dev, IDirect3DExtensions9** vrdev, uint32_t 
                 .type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW,
                 .next = nullptr,
                 .subImage = {
-                    .swapchain = swapchains[i],
+                    .swapchain = swapchains[layered_swapchain ? 0 : i],
                     .imageRect = {
                         .offset = { 0, 0 },
                         .extent = {
@@ -710,7 +712,7 @@ void OpenXR::init(IDirect3DDevice9* dev, IDirect3DExtensions9** vrdev, uint32_t 
                             .height = static_cast<int>(ctx.height[i]),
                         },
                     },
-                    .imageArrayIndex = 0,
+                    .imageArrayIndex = layered_swapchain ? static_cast<uint32_t>(i) : 0,
                 }
             };
         }
@@ -1085,14 +1087,15 @@ bool OpenXR::release_swapchain_image(size_t index)
 bool OpenXR::copy_swapchain_images()
 {
     const size_t view_count = g::cfg.quad_view_rendering ? 4 : 2;
+    const size_t swapchain_count = layered_swapchain ? 1 : view_count;
     std::array<ID3D11Texture2D*, 4> eyes {};
-    for (size_t i = 0; i < view_count; ++i) {
+    for (size_t i = 0; i < swapchain_count; ++i) {
         eyes[i] = acquire_swapchain_image(i);
     }
 
     // Wait on every acquired image so we can release the others if one fails.
     bool ready = true;
-    for (size_t i = 0; i < view_count; ++i) {
+    for (size_t i = 0; i < swapchain_count; ++i) {
         if (!eyes[i] || !wait_swapchain_image(i)) {
             eyes[i] = nullptr;
             ready = false;
@@ -1103,7 +1106,7 @@ bool OpenXR::copy_swapchain_images()
     if (ready) {
         // Swapchains can be larger than the current render context. Copy to the top left.
         for (size_t i = 0; i < view_count; ++i) {
-            g::d3d11_ctx->CopySubresourceRegion(eyes[i], 0, 0, 0, 0, xr_context()->shared_textures[i], 0, nullptr);
+            g::d3d11_ctx->CopySubresourceRegion(eyes[layered_swapchain ? 0 : i], layered_swapchain ? i : 0, 0, 0, 0, xr_context()->shared_textures[i], 0, nullptr);
         }
         if (menu_composition_layer && g::current_2d_render_target) {
             const auto index = overlay_swapchain_index();
@@ -1116,7 +1119,7 @@ bool OpenXR::copy_swapchain_images()
         g::d3d11_ctx->Flush();
     }
 
-    for (size_t i = 0; i < view_count; ++i) {
+    for (size_t i = 0; i < swapchain_count; ++i) {
         if (eyes[i] && !release_swapchain_image(i)) {
             ready = false;
         }
