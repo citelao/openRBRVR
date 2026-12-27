@@ -619,7 +619,9 @@ void OpenXR::init(IDirect3DDevice9* dev, IDirect3DExtensions9** vrdev, uint32_t 
     };
 
     // Allocate a single set of swapchains that is large enough for every render context
-    layered_swapchain = view_count == 2 && std::ranges::any_of(g::cfg.gfx, [](const auto& gfx) { return gfx.second.multiview_rendering; });
+    layered_swapchain = view_count == 2
+        && !g::cfg.experimental.disable_multiview
+        && std::ranges::any_of(g::cfg.gfx, [](const auto& gfx) { return gfx.second.multiview_rendering; });
     const size_t eye_swapchain_count = layered_swapchain ? 1 : view_count;
     swapchains.resize(eye_swapchain_count + (menu_composition_layer ? 1 : 0));
     swapchain_images.resize(swapchains.size());
@@ -663,9 +665,12 @@ void OpenXR::init(IDirect3DDevice9* dev, IDirect3DExtensions9** vrdev, uint32_t 
         uint32_t max_width = 0;
         uint32_t max_height = 0;
         for (const auto& gfx : g::cfg.gfx) {
-            const auto [w, h] = context_resolution(gfx.second, i);
-            max_width = std::max(max_width, w);
-            max_height = std::max(max_height, h);
+            // A layered swapchain holds every view, so it has to fit the largest one.
+            for (size_t view = i; view < (layered_swapchain ? view_count : i + 1); ++view) {
+                const auto [w, h] = context_resolution(gfx.second, view);
+                max_width = std::max(max_width, w);
+                max_height = std::max(max_height, h);
+            }
         }
         create_swapchain(i, max_width, max_height, layered_swapchain ? 2 : 1);
     }
